@@ -1,0 +1,149 @@
+rules_version = '2';
+
+/**
+ * Smart City Energy Grid Security Rules
+ * 
+ * Core Philosophy:
+ * This ruleset implements a centralized administrative control model combined with individual user ownership. 
+ * While the 3D simulation data (houses, transactions, and grid metrics) is globally visible to all 
+ * authenticated participants to foster a collaborative "Digital Twin" environment, modifications 
+ * are strictly limited to administrative accounts or backend services.
+ * 
+ * Data Structure:
+ * - /userProfiles/{userId}: Private user settings and profile data, owned by the individual user.
+ * - /roles_admin/{userId}: Internal registry for administrative privileges.
+ * - /houses, /energyReadings, /transactions, /energyPredictions: Global simulation data.
+ * - /systemConfig/global: Singleton for environment-wide simulation parameters (e.g., Disaster Mode).
+ * 
+ * Key Security Decisions:
+ * 1. Admin Lookup: Administrative status is determined by the existence of a document in the /roles_admin/ 
+ *    collection, allowing for high-performance role checks without complex map lookups.
+ * 2. Simulation Integrity: To maintain the accuracy of the energy simulation, standard users are 
+ *    granted Read-Only access to the grid. Only Admins can trigger state changes (like Disaster Mode).
+ * 3. Path-Based Ownership: User profiles are secured by matching the document ID to the requester's 
+ *    Authentication UID, ensuring zero-latency authorization for personal data.
+ * 4. Prototyping Flexibility: Data types and specific object shapes are not enforced, allowing 
+ *    developers to iterate on the Three.js entity properties without updating security rules.
+ */
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- Helper Functions ---
+
+    /** Checks if the user is authenticated. */
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    /** Checks if the user's UID matches the provided ID (Path-based ownership). */
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    /** Checks if the user has a document in the admin roles collection. */
+    function isAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/roles_admin/$(request.auth.uid));
+    }
+
+    /** Validates ownership and ensures the document exists for updates/deletes. */
+    function isExistingOwner(userId) {
+      return isOwner(userId) && resource != null;
+    }
+
+    // --- Collection Rules ---
+
+    /**
+     * @description Rules for individual user profile data.
+     * @path /userProfiles/{userId}
+     * @allow (create) if auth.uid == 'user_123' and data.id == 'user_123'
+     * @deny (get) if auth.uid != 'user_123'
+     * @principle Enforces path-based ownership and ensures document ID consistency.
+     */
+    match /userProfiles/{userId} {
+      allow get, list: if isOwner(userId);
+      allow create: if isOwner(userId) && request.resource.data.id == userId;
+      allow update: if isExistingOwner(userId) && request.resource.data.id == resource.data.id;
+      allow delete: if isExistingOwner(userId);
+    }
+
+    /**
+     * @description Registry for administrative accounts.
+     * @path /roles_admin/{userId}
+     * @allow (get/write) Internal only.
+     * @deny (list) Denied for all client-side requests to prevent admin discovery.
+     * @principle Internal lookup collection for Database Access Control (DBAC).
+     */
+    match /roles_admin/{userId} {
+      allow read, write: if false;
+    }
+
+    /**
+     * @description Global system configuration and simulation master switches.
+     * @path /systemConfig/global
+     * @allow (get) if isSignedIn()
+     * @deny (update) if !isAdmin()
+     * @principle Public visibility for simulation state with admin-only controls.
+     */
+    match /systemConfig/global {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    /**
+     * @description Smart City house nodes and their physical/energy attributes.
+     * @path /houses/{houseId}
+     * @allow (list) if isSignedIn()
+     * @deny (create) if !isAdmin()
+     * @principle Allows all users to view the 3D grid while protecting grid integrity.
+     */
+    match /houses/{houseId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    /**
+     * @description Historical snapshots of house energy metrics.
+     * @path /energyReadings/{readingId}
+     * @allow (get) if isSignedIn()
+     * @deny (write) if !isAdmin()
+     * @principle Read-only access for analytics; writes reserved for simulation engine.
+     */
+    match /energyReadings/{readingId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    /**
+     * @description Energy trade ledger (mock blockchain).
+     * @path /transactions/{transactionId}
+     * @allow (list) if isSignedIn()
+     * @deny (delete) if true
+     * @principle Immutable ledger visibility for all users to see live trading.
+     */
+    match /transactions/{transactionId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    /**
+     * @description AI-generated energy demand and supply forecasts.
+     * @path /energyPredictions/{predictionId}
+     * @allow (get) if isSignedIn()
+     * @deny (write) if !isAdmin()
+     * @principle Restricts prediction updates to authorized AI services/admins.
+     */
+    match /energyPredictions/{predictionId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+  }
+}
+
+/**
+ * PROTOTYPING MODE NOTICE:
+ * These rules prioritize authorization (WHO can access) over validation (WHAT data looks like).
+ * Explicit schema validation for non-relational fields is omitted to facilitate rapid 3D 
+ * component development and simulation logic iteration.
+ */
